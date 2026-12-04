@@ -702,6 +702,53 @@ class ControlsMixin:
                 yaw=instance.offset_yaw_deg,
             )
 
+    def _ground_selected_model(self: "BTGDisplayApp") -> None:
+        idx = self.selected_model_instance_index
+        if idx is None or not (0 <= idx < len(self.scene_model_instances)):
+            self._set_status_t("status.select_model_first", "Select a model first (crosshair + left click)")
+            return
+        if self.scene_static_merged_mesh is None:
+            self._set_status_t("status.ground_no_scene", "Load a scene before grounding an object")
+            return
+
+        instance = self.scene_model_instances[idx]
+        if self._is_model_instance_locked(instance):
+            self._set_layer_locked_status(instance)
+            return
+
+        model_mesh = build_model_instance_mesh(
+            instance,
+            self.scene_static_merged_mesh.center_ecef,
+            0.0,
+            0.0,
+            0.0,
+        )
+        if not model_mesh.vertices:
+            self._set_status_t("status.ground_no_geometry", "Selected object has no geometry")
+            return
+
+        lowest_point = min(model_mesh.vertices, key=lambda vertex: vertex[2])
+        min_z = lowest_point[2]
+        terrain_search_origin_z = max(min_z + 1000.0, 100.0)
+        if self.mesh_bounds is not None:
+            terrain_search_origin_z = max(terrain_search_origin_z, self.mesh_bounds[1][2] + 1.0)
+        terrain_z = self._first_surface_z_below(
+            lowest_point[0],
+            lowest_point[1],
+            terrain_search_origin_z,
+        )
+        if terrain_z is None:
+            self._set_status_t("status.ground_no_terrain", "No terrain below object")
+            return
+
+        delta = terrain_z - min_z
+        self._adjust_selected_model_transform(dz_m=delta, update_status=False)
+        self._set_status_t(
+            "status.ground_object_fmt",
+            "Grounded object: offset {delta:.1f}m",
+            delta=delta,
+        )
+
     def _paste_copied_object(self: "BTGDisplayApp") -> None:
         clipboard = self.clipboard_instance
         if clipboard is None:
@@ -1488,10 +1535,17 @@ class ControlsMixin:
                     self.wireframe_mode = not self.wireframe_mode
                     mode = self._menu_t("render.wireframe", "Wireframe") if self.wireframe_mode else self._menu_t("render.solid", "Solid")
                     self._set_status_t("status.render_mode_fmt", "Render mode: {mode}", mode=mode)
+                elif self.binding_matches_event("ground_object", event):
+                    self._ground_selected_model()
 
                 if self.binding_matches_event("toggle_labels", event):
-                    self.show_model_labels = not self.show_model_labels
-                    state = self._menu_t("state.on", "ON") if self.show_model_labels else self._menu_t("state.off", "OFF")
+                    self.show_model_labels = (self.show_model_labels + 1) % 3
+                    if self.show_model_labels == 2:
+                        state = self._menu_t("state.full", "FULL")
+                    elif self.show_model_labels == 1:
+                        state = self._menu_t("state.dots", "DOTS")
+                    else:
+                        state = self._menu_t("state.off", "OFF")
                     self._set_status_t("status.model_labels_fmt", "Model labels: {state}", state=state)
 
                 if self.binding_matches_event("toggle_perf_debug", event):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import pygame
@@ -1319,6 +1320,28 @@ class MenuMixin:
         self.menu_mode = "file_browser"
         self._refresh_file_browser_entries()
 
+    @staticmethod
+    def _count_btg_references_in_stg(filepath: str) -> int:
+        """Count OBJECT_* entries pointing to .btg / .btg.gz files."""
+        count = 0
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    parts = shlex.split(line)
+                    if len(parts) >= 2:
+                        directive = parts[0].upper()
+                        if not directive.startswith("OBJECT"):
+                            continue
+                        path = parts[1].lower()
+                        if path.endswith(".btg") or path.endswith(".btg.gz"):
+                            count += 1
+        except Exception:
+            pass
+        return count
+
     def _refresh_file_browser_entries(self: "BTGDisplayApp") -> None:
         if self.file_browser_mode == "menu_language":
             entries = self._available_menu_language_entries()
@@ -1481,7 +1504,11 @@ class MenuMixin:
                 ext = os.path.splitext(name)[1].lower()
                 color = (220, 220, 220)
                 if self.file_browser_mode == "load" and ext == ".stg":
-                    color = (190, 240, 190)
+                    btg_count = self._count_btg_references_in_stg(full_path)
+                    if btg_count > 1:
+                        color = (0, 230, 0)
+                    else:
+                        color = (190, 240, 190)
                 elif self.file_browser_mode == "help_text":
                     if ext in {".txt", ".text", ".md", ".markdown", ".ini", ".cfg", ".conf", ".json"}:
                         color = (190, 240, 190)

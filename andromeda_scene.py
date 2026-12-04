@@ -135,10 +135,10 @@ class SceneMixin:
                 )
             )
 
-            ix0 = int(min_x * inv_cell)
-            ix1 = int(max_x * inv_cell)
-            iy0 = int(min_y * inv_cell)
-            iy1 = int(max_y * inv_cell)
+            ix0 = math.floor(min_x * inv_cell)
+            ix1 = math.floor(max_x * inv_cell)
+            iy0 = math.floor(min_y * inv_cell)
+            iy1 = math.floor(max_y * inv_cell)
             span_x = ix1 - ix0 + 1
             span_y = iy1 - iy0 + 1
             if span_x > max_cells_per_axis or span_y > max_cells_per_axis:
@@ -638,6 +638,7 @@ class SceneMixin:
                 instance_read_only=True,
                 read_only_layer=source_layer,
                 shared_model_cache_lock=model_cache_lock,
+                custom_scenery_paths=self.custom_scenery_paths,
             )
             load_entries_ms = (time.perf_counter() - load_entries_start) * 1000.0
 
@@ -870,6 +871,7 @@ class SceneMixin:
             self.flightgear_root,
             self.shared_model_mesh_cache,
             layer_visibility=self._read_only_layer_load_map(),
+            custom_scenery_paths=self.custom_scenery_paths,
         )
         self.last_stg_debug = stg_debug
 
@@ -961,7 +963,7 @@ class SceneMixin:
             )
             return
 
-        base_btg_path = resolve_stg_object_path(base_entry.object_path, stg_path, self.flightgear_root)
+        base_btg_path = resolve_stg_object_path(base_entry.object_path, stg_path, self.flightgear_root, custom_scenery_paths=self.custom_scenery_paths)
         if not base_btg_path:
             self._set_status_t(
                 "status.load_failed_resolve_base_fmt",
@@ -990,6 +992,7 @@ class SceneMixin:
             self.flightgear_root,
             self.shared_model_mesh_cache,
             instance_read_only=False,
+            custom_scenery_paths=self.custom_scenery_paths,
         )
         stg_timing = stg_debug.setdefault(
             "timing_ms",
@@ -1342,7 +1345,7 @@ class SceneMixin:
         if os.path.isabs(candidate) and os.path.isfile(candidate):
             return os.path.abspath(candidate)
 
-        resolved = resolve_stg_object_path(candidate, context_file, self.flightgear_root)
+        resolved = resolve_stg_object_path(candidate, context_file, self.flightgear_root, custom_scenery_paths=self.custom_scenery_paths)
         if resolved:
             return os.path.abspath(resolved)
 

@@ -2205,7 +2205,12 @@ def parse_stg_file(stg_path: str) -> List[STGObjectEntry]:
     return entries
 
 
-def resolve_stg_object_path(object_path: str, stg_path: str, fg_root: str) -> str:
+def resolve_stg_object_path(
+    object_path: str,
+    stg_path: str,
+    fg_root: str,
+    custom_scenery_paths: Optional[Sequence[str]] = None,
+) -> str:
     def existing_path_with_btg_fallback(path: str) -> str:
         if os.path.isfile(path):
             return path
@@ -2254,6 +2259,9 @@ def resolve_stg_object_path(object_path: str, stg_path: str, fg_root: str) -> st
                 os.path.join(data_root, "Objects", normalized_object_path),
                 os.path.join(data_root, "Trees", normalized_object_path),
                 os.path.join(data_root, "Models", normalized_object_path),
+                os.path.join(data_root, "Scenery", normalized_object_path),
+                os.path.join(data_root, "Scenery", "Objects", normalized_object_path),
+                os.path.join(data_root, "Scenery", "Models", normalized_object_path),
             ]
         )
 
@@ -2265,6 +2273,22 @@ def resolve_stg_object_path(object_path: str, stg_path: str, fg_root: str) -> st
                 os.path.join(fg_root_abs, "Objects", normalized_object_path),
                 os.path.join(fg_root_abs, "Trees", normalized_object_path),
                 os.path.join(fg_root_abs, "Models", normalized_object_path),
+                os.path.join(fg_root_abs, "Scenery", normalized_object_path),
+                os.path.join(fg_root_abs, "Scenery", "Objects", normalized_object_path),
+                os.path.join(fg_root_abs, "Scenery", "Models", normalized_object_path),
+            ]
+        )
+
+    # Search all configured scenery paths (custom paths, TerraSync, FG_SCENERY, etc.)
+    for source_root in discover_object_source_roots(fg_root, custom_scenery_paths):
+        candidates.extend(
+            [
+                os.path.join(source_root, normalized_object_path),
+                os.path.join(source_root, "Objects", normalized_object_path),
+                os.path.join(source_root, "Models", normalized_object_path),
+                os.path.join(source_root, "Scenery", normalized_object_path),
+                os.path.join(source_root, "Scenery", "Objects", normalized_object_path),
+                os.path.join(source_root, "Scenery", "Models", normalized_object_path),
             ]
         )
 
@@ -3395,6 +3419,7 @@ def load_associated_stg_objects(
     flightgear_root: str,
     shared_model_mesh_cache: Dict[str, Optional[BTGMesh]],
     layer_visibility: Optional[Dict[str, bool]] = None,
+    custom_scenery_paths: Optional[Sequence[str]] = None,
 ) -> Tuple[List[BTGMesh], List[STGModelInstance], Dict[str, object]]:
     debug: Dict[str, object] = {
         "stg_found": False,
@@ -3480,6 +3505,7 @@ def load_associated_stg_objects(
                 instance_read_only=source_read_only,
                 read_only_layer=source_layer,
                 shared_model_cache_lock=model_cache_lock,
+                custom_scenery_paths=custom_scenery_paths,
             )
             source_timing = source_debug.setdefault("timing_ms", {"parse_stg": 0.0, "load_ac": 0.0, "load_btg": 0.0, "trees": 0.0})
             source_timing["parse_stg"] = float(source_timing.get("parse_stg", 0.0)) + parse_ms
@@ -3518,6 +3544,7 @@ def load_associated_stg_objects(
                 instance_read_only=source_read_only,
                 read_only_layer=source_layer,
                 shared_model_cache_lock=model_cache_lock,
+                custom_scenery_paths=custom_scenery_paths,
             )
             source_timing = source_debug.setdefault("timing_ms", {"parse_stg": 0.0, "load_ac": 0.0, "load_btg": 0.0, "trees": 0.0})
             source_timing["parse_stg"] = float(source_timing.get("parse_stg", 0.0)) + parse_ms
@@ -3536,6 +3563,7 @@ def load_stg_objects_from_entries(
     instance_read_only: bool = False,
     read_only_layer: str = "",
     shared_model_cache_lock: Optional[object] = None,
+    custom_scenery_paths: Optional[Sequence[str]] = None,
 ) -> Tuple[List[BTGMesh], List[STGModelInstance], Dict[str, object]]:
     debug: Dict[str, object] = {
         "stg_found": os.path.isfile(stg_path),
@@ -3636,7 +3664,7 @@ def load_stg_objects_from_entries(
     preload_candidates: Set[str] = set()
     can_place_models = base_rot is not None and base_mesh.center_ecef != (0.0, 0.0, 0.0)
     for entry in entries:
-        object_full = resolve_stg_object_path(entry.object_path, stg_path, flightgear_root)
+        object_full = resolve_stg_object_path(entry.object_path, stg_path, flightgear_root, custom_scenery_paths=custom_scenery_paths)
         ext = os.path.splitext(entry.object_path.lower())[1]
         model_path = ""
 

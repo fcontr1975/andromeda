@@ -9,7 +9,7 @@ import os
 import re
 import struct
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 import pygame
 
@@ -299,7 +299,7 @@ class RenderMixin:
             "{bind:model_yaw_down}/{bind:model_yaw_up}: model yaw -/+",
             "{bind:model_roll_down}/{bind:model_roll_up}: model roll -/+",
             "{bind:model_pitch_down}/{bind:model_pitch_up}: model pitch -/+",
-            "{bind:toggle_labels}: labels on/off",
+            "{bind:toggle_labels}: labels: full/dots/off",
             "{bind:toggle_perf_debug}: perf logging on/off",
             "right mouse button: toggle mouse capture (fly/no-fly)",
             "{bind:toggle_mouse}: toggle mouse capture (keyboard)",
@@ -326,6 +326,7 @@ class RenderMixin:
             "h: help overlay toggle",
             "y: textured view toggle",
             "t: texture debug overlay",
+            "{bind:ground_object}: ground selected object",
         ]
 
     def _help_line_with_bindings(self: "BTGDisplayApp", line: str) -> str:
@@ -1320,7 +1321,8 @@ class RenderMixin:
         )
 
     def _draw_model_labels(self: "BTGDisplayApp") -> None:
-        if not self.show_model_labels:
+        labels_mode = int(getattr(self, "show_model_labels", 2))
+        if labels_mode == 0:
             return
         labels = self.frame_projected_model_labels
         if labels is None:
@@ -1332,13 +1334,15 @@ class RenderMixin:
             self._gl_begin_2d()
             for _depth, sx, sy, text, _is_ac_model, is_read_only, model_idx in labels:
                 selected = self.selected_model_instance_index == model_idx
-                display_text = f"*{text}" if selected else text
-                text_w, _text_h = self.font_small.size(display_text)
                 if is_read_only:
                     dot_color = (1.0, 0.45, 0.35, 0.95) if selected else (1.0, 0.24, 0.22, 0.95)
                 else:
                     dot_color = (0.45, 1.0, 0.45, 0.95) if selected else (1.0, 0.85, 0.15, 0.95)
                 self._gl_draw_rect(sx - 2, sy - 2, 5, 5, dot_color)
+                if labels_mode < 2:
+                    continue
+                display_text = f"*{text}" if selected else text
+                text_w, _text_h = self.font_small.size(display_text)
                 self._gl_draw_rect(sx + 7, sy - 2, text_w + 14, 18, (0.04, 0.05, 0.08, 0.76))
                 if is_read_only:
                     text_color = (255, 200, 190) if selected else (255, 165, 150)
@@ -1355,6 +1359,8 @@ class RenderMixin:
             else:
                 dot_color = (115, 255, 115) if selected else (255, 215, 70)
             pygame.draw.circle(self.screen, dot_color, (int(sx), int(sy)), 2)
+            if labels_mode < 2:
+                continue
             display_text = f"*{text}" if selected else text
             if is_read_only:
                 text_color = (255, 200, 190) if selected else (255, 165, 150)
@@ -1367,6 +1373,7 @@ class RenderMixin:
             self.screen.blit(text_surf, (bg.x + 4, bg.y + 2))
 
     def _build_face_data(self: "BTGDisplayApp", mesh: BTGMesh, build_textures: bool = True) -> None:
+        self._instance_vertex_centers = None
         self.face_data = []
         if build_textures:
             self.gl_textured_batches = []
@@ -1407,6 +1414,46 @@ class RenderMixin:
         vertex_color_sum = [(0.0, 0.0, 0.0) for _ in mesh.vertices]
         vertex_color_count = [0 for _ in mesh.vertices]
 
+        # Pre-compute per-instance vertex centers so we can correct CW winding
+        # on model faces (AC3D objects).  Also cache them for the textured-batch
+        # rebuild path that runs on every mouse drag.
+        static_face_limit = len(self.scene_static_merged_mesh.faces) if self.scene_static_merged_mesh is not None else 0
+        model_face_needs_swap: Set[int] = set()
+        cached_centers: List[Optional[Tuple[float, float, float]]] = [None] * len(self.scene_model_instances)
+        for inst_idx, inst in enumerate(self.scene_model_instances):
+            if inst.mesh_face_start < 0 or inst.mesh_face_count <= 0:
+                continue
+            end_fi = min(inst.mesh_face_start + inst.mesh_face_count, len(mesh.faces))
+            verts: Set[int] = set()
+            for fi in range(inst.mesh_face_start, end_fi):
+                if fi < len(mesh.faces):
+                    verts.update(mesh.faces[fi])
+            if not verts:
+                continue
+            cx = cy = cz = 0.0
+            for vi in verts:
+                vx, vy, vz = mesh.vertices[vi]
+                cx += vx; cy += vy; cz += vz
+            nv = len(verts)
+            inst_center = (cx / nv, cy / nv, cz / nv)
+            cached_centers[inst_idx] = inst_center
+            for fi in range(inst.mesh_face_start, end_fi):
+                if fi >= len(mesh.faces):
+                    continue
+                a, b, c = mesh.faces[fi]
+                va = mesh.vertices[a]
+                vb = mesh.vertices[b]
+                vc = mesh.vertices[c]
+                normal = v_norm(v_cross(v_sub(vb, va), v_sub(vc, va)))
+                fc = ((va[0] + vb[0] + vc[0]) / 3.0,
+                      (va[1] + vb[1] + vc[1]) / 3.0,
+                      (va[2] + vb[2] + vc[2]) / 3.0)
+                to_face = (fc[0] - inst_center[0], fc[1] - inst_center[1], fc[2] - inst_center[2])
+                to_face_len_sq = to_face[0]*to_face[0] + to_face[1]*to_face[1] + to_face[2]*to_face[2]
+                if to_face_len_sq > 1e-12 and (normal[0]*to_face[0] + normal[1]*to_face[1] + normal[2]*to_face[2]) < 0:
+                    model_face_needs_swap.add(fi)
+        self._instance_vertex_centers = cached_centers
+
         missing_texture_materials: set[str] = set()
 
         def _material_expects_texture(material_name: str) -> bool:
@@ -1428,7 +1475,11 @@ class RenderMixin:
                 if not material_to_texture[material]:
                     missing_texture_materials.add(material)
 
-        for fi, (a, b, c) in enumerate(mesh.faces):
+        for fi, (a_orig, b_orig, c_orig) in enumerate(mesh.faces):
+            if fi in model_face_needs_swap:
+                a, b, c = a_orig, c_orig, b_orig
+            else:
+                a, b, c = a_orig, b_orig, c_orig
             va = mesh.vertices[a]
             vb = mesh.vertices[b]
             vc = mesh.vertices[c]
@@ -1619,7 +1670,11 @@ class RenderMixin:
             flat_normals.extend((nx, ny, nz))
         for cr, cg, cb in colors:
             flat_colors.extend((cr, cg, cb))
-        for fi, (a, b, c) in enumerate(mesh.faces):
+        for fi, (a_orig, b_orig, c_orig) in enumerate(mesh.faces):
+            if fi in model_face_needs_swap:
+                a, b, c = a_orig, c_orig, b_orig
+            else:
+                a, b, c = a_orig, b_orig, c_orig
             flat_indices_all.extend((a, b, c))
             if not textured_face_mask[fi]:
                 flat_indices_base.extend((a, b, c))
@@ -1653,6 +1708,43 @@ class RenderMixin:
 
         textured_batch_data_model: Dict[Tuple[int, bool], Dict[str, List[float]]] = {}
         material_to_texture: Dict[str, Optional[str]] = {}
+
+        # Per-instance vertex centers — computed once and cached because this
+        # function runs on every mouse-drag during object placement.
+        instance_centers: Dict[int, Tuple[float, float, float]] = {}
+        face_to_instance: Dict[int, int] = {}
+        cached_centers = getattr(self, "_instance_vertex_centers", None)
+        if cached_centers is not None:
+            for inst_idx, center in enumerate(cached_centers):
+                if center is not None:
+                    instance_centers[inst_idx] = center
+            for inst_idx, inst in enumerate(self.scene_model_instances):
+                if inst.mesh_face_start < 0 or inst.mesh_face_count <= 0:
+                    continue
+                end_fi = min(inst.mesh_face_start + inst.mesh_face_count, len(mesh.faces))
+                for fi in range(inst.mesh_face_start, end_fi):
+                    face_to_instance[fi] = inst_idx
+        else:
+            cached_list: List[Optional[Tuple[float, float, float]]] = [None] * len(self.scene_model_instances)
+            for inst_idx, inst in enumerate(self.scene_model_instances):
+                if inst.mesh_face_start < 0 or inst.mesh_face_count <= 0:
+                    continue
+                end_fi = min(inst.mesh_face_start + inst.mesh_face_count, len(mesh.faces))
+                vert_indices = set()
+                for fi in range(inst.mesh_face_start, end_fi):
+                    if fi < len(mesh.faces):
+                        vert_indices.update(mesh.faces[fi])
+                    face_to_instance[fi] = inst_idx
+                if vert_indices:
+                    cx = cy = cz = 0.0
+                    for vi in vert_indices:
+                        vx, vy, vz = mesh.vertices[vi]
+                        cx += vx; cy += vy; cz += vz
+                    nv = len(vert_indices)
+                    center = (cx / nv, cy / nv, cz / nv)
+                    instance_centers[inst_idx] = center
+                    cached_list[inst_idx] = center
+            self._instance_vertex_centers = cached_list
 
         if selected_idx is None:
             face_ranges = [(static_face_limit, len(mesh.faces))]
@@ -1692,6 +1784,22 @@ class RenderMixin:
                 vb = mesh.vertices[b]
                 vc = mesh.vertices[c]
                 normal = v_norm(v_cross(v_sub(vb, va), v_sub(vc, va)))
+
+                # Correct CW winding using each model instance's own local
+                # center, and keep texcoord indices in sync with the swap.
+                inst_idx = face_to_instance.get(fi)
+                if inst_idx is not None:
+                    inst_center = instance_centers.get(inst_idx)
+                    if inst_center is not None:
+                        fc = ((va[0] + vb[0] + vc[0]) / 3.0,
+                              (va[1] + vb[1] + vc[1]) / 3.0,
+                              (va[2] + vb[2] + vc[2]) / 3.0)
+                        to_face = (fc[0] - inst_center[0], fc[1] - inst_center[1], fc[2] - inst_center[2])
+                        to_face_len_sq = to_face[0]*to_face[0] + to_face[1]*to_face[1] + to_face[2]*to_face[2]
+                        if to_face_len_sq > 1e-12 and (normal[0]*to_face[0] + normal[1]*to_face[1] + normal[2]*to_face[2]) < 0:
+                            b, c = c, b
+                            tb, tc = tc, tb
+                            normal = (-normal[0], -normal[1], -normal[2])
 
                 is_two_sided = material.startswith("__tree__:")
                 batch = textured_batch_data_model.setdefault((texture_id, is_two_sided), {"v": [], "n": [], "t": []})
@@ -2540,6 +2648,7 @@ class RenderMixin:
         self._shadow_anchor = None
         self._shadow_pose = None
         self._shadow_ground_z = None
+        self._shadow_terrain_grid = None
         self._shadow_candidate_cache_key = None
         self._shadow_candidate_cache_indices = []
 
@@ -2709,6 +2818,9 @@ class RenderMixin:
         )
         t1 = time.perf_counter()
         self._shadow_ground_z = self._selection_shadow_ground_z(min_x, min_y, max_x, max_y, self._shadow_anchor[2])
+        # Build dense terrain Z grid so the shadow quad conforms to surface
+        # contours instead of lying flat.
+        self._shadow_terrain_grid = self._build_shadow_terrain_z_grid(min_x, min_y, max_x, max_y, self._shadow_anchor[2])
         t2 = time.perf_counter()
         if self.rotation_perf_debug_enabled:
             self._record_rotation_perf("shadow.build_texture", (t1 - t0) * 1000.0)
@@ -2748,6 +2860,40 @@ class RenderMixin:
             if best_z is None or hit_z > best_z:
                 best_z = hit_z
         return best_z
+
+    def _build_shadow_terrain_z_grid(
+        self: "BTGDisplayApp",
+        min_x: float,
+        min_y: float,
+        max_x: float,
+        max_y: float,
+        origin_z: float,
+    ) -> List[float]:
+        """Return a flat list of (N+1)*(N+1) terrain Z values sampled across
+        the shadow bounding box, row-major with Y varying slowest.
+        Used to drape the shadow quad grid over actual terrain contours.
+        """
+        N = 32
+        candidate_indices = self._shadow_candidate_indices_for_footprint(min_x, min_y, max_x, max_y)
+        stride = N + 1
+        span_x = max_x - min_x
+        span_y = max_y - min_y
+
+        if not candidate_indices:
+            fallback = self._selection_shadow_ground_z(min_x, min_y, max_x, max_y, origin_z)
+            if fallback is None:
+                fallback = 0.0
+            return [fallback] * (stride * stride)
+
+        grid = [0.0] * (stride * stride)
+        for j in range(stride):
+            wy = min_y + span_y * j / N
+            row_base = j * stride
+            for i in range(stride):
+                wx = min_x + span_x * i / N
+                z = self._first_surface_z_below(wx, wy, origin_z, candidate_indices=candidate_indices)
+                grid[row_base + i] = z if z is not None else origin_z - 0.1
+        return grid
 
     def _first_surface_z_below(
         self: "BTGDisplayApp",
@@ -2902,31 +3048,114 @@ class RenderMixin:
             GL.glDisable(GL.GL_LIGHTING)
             GL.glDisable(GL.GL_CULL_FACE)
             GL.glDepthMask(GL.GL_FALSE)
-            # Pull the quad slightly towards the viewer to sit on top of terrain.
             GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
             GL.glPolygonOffset(-1.0, -1.0)
             GL.glColor4f(1.0, 1.0, 1.0, 1.0)
 
-            GL.glBegin(GL.GL_QUADS)
-            GL.glTexCoord2f(0.0, 0.0)
-            GL.glVertex3f(min_x, min_y, terrain_z)
-            GL.glTexCoord2f(1.0, 0.0)
-            GL.glVertex3f(max_x, min_y, terrain_z)
-            GL.glTexCoord2f(1.0, 1.0)
-            GL.glVertex3f(max_x, max_y, terrain_z)
-            GL.glTexCoord2f(0.0, 1.0)
-            GL.glVertex3f(min_x, max_y, terrain_z)
-            GL.glEnd()
+            terrain_grid = getattr(self, "_shadow_terrain_grid", None)
+            if terrain_grid is not None and len(terrain_grid) >= 4:
+                N = int(math.sqrt(len(terrain_grid)) - 1)
+                if N >= 1 and N * N <= len(terrain_grid):
+                    stride = N + 1
+                    span_x = max_x - min_x
+                    span_y = max_y - min_y
+                    inv_n = 1.0 / N
+                    GL.glBegin(GL.GL_QUADS)
+                    for j in range(N):
+                        v0 = j * stride
+                        v1 = (j + 1) * stride
+                        wy0 = min_y + span_y * j * inv_n
+                        wy1 = min_y + span_y * (j + 1) * inv_n
+                        v_tex0 = j * inv_n
+                        v_tex1 = (j + 1) * inv_n
+                        for i in range(N):
+                            z00 = terrain_grid[v0 + i]
+                            z01 = terrain_grid[v0 + i + 1]
+                            z10 = terrain_grid[v1 + i]
+                            z11 = terrain_grid[v1 + i + 1]
+
+                            wx0 = min_x + span_x * i * inv_n
+                            wx1 = min_x + span_x * (i + 1) * inv_n
+                            u0 = i * inv_n
+                            u1 = (i + 1) * inv_n
+
+                            GL.glTexCoord2f(u0, v_tex0)
+                            GL.glVertex3f(wx0, wy0, z00)
+                            GL.glTexCoord2f(u1, v_tex0)
+                            GL.glVertex3f(wx1, wy0, z01)
+                            GL.glTexCoord2f(u1, v_tex1)
+                            GL.glVertex3f(wx1, wy1, z11)
+                            GL.glTexCoord2f(u0, v_tex1)
+                            GL.glVertex3f(wx0, wy1, z10)
+                    GL.glEnd()
+            else:
+                GL.glBegin(GL.GL_QUADS)
+                GL.glTexCoord2f(0.0, 0.0)
+                GL.glVertex3f(min_x, min_y, terrain_z)
+                GL.glTexCoord2f(1.0, 0.0)
+                GL.glVertex3f(max_x, min_y, terrain_z)
+                GL.glTexCoord2f(1.0, 1.0)
+                GL.glVertex3f(max_x, max_y, terrain_z)
+                GL.glTexCoord2f(0.0, 1.0)
+                GL.glVertex3f(min_x, max_y, terrain_z)
+                GL.glEnd()
 
             GL.glDepthMask(GL.GL_TRUE)
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
             GL.glPopAttrib()
             return
 
-        # Software renderer fallback: project the bounding footprint rectangle
-        # to screen space and draw a semi-transparent filled polygon.
+        # Software renderer fallback: project the terrain-conforming shadow
+        # grid to screen space and draw semi-transparent filled quads.
         width, height = self.size
         cam = tuple(self.camera_pos)
+        terrain_grid = getattr(self, "_shadow_terrain_grid", None)
+        if terrain_grid is not None and len(terrain_grid) >= 4:
+            M = int(math.sqrt(len(terrain_grid)) - 1)
+            if M >= 2 and M * M <= len(terrain_grid):
+                stride = M + 1
+                span_x = max_x - min_x
+                span_y = max_y - min_y
+                inv_m = 1.0 / M
+                # Use a coarser subdivision for software rendering.
+                step = max(1, M // 16)
+                overlay = pygame.Surface((width, height), pygame.SRCALPHA)
+                for j in range(0, M, step):
+                    j1 = min(j + step, M)
+                    wy0 = min_y + span_y * j * inv_m
+                    wy1 = min_y + span_y * j1 * inv_m
+                    v0 = j * stride
+                    v1 = j1 * stride
+                    for i in range(0, M, step):
+                        i1 = min(i + step, M)
+                        wx0 = min_x + span_x * i * inv_m
+                        wx1 = min_x + span_x * i1 * inv_m
+                        z00 = terrain_grid[v0 + i]
+                        z01 = terrain_grid[v0 + i1]
+                        z10 = terrain_grid[v1 + i]
+                        z11 = terrain_grid[v1 + i1]
+                        corners_world = [
+                            (wx0, wy0, z00),
+                            (wx1, wy0, z01),
+                            (wx1, wy1, z11),
+                            (wx0, wy1, z10),
+                        ]
+                        screen_pts = []
+                        valid = True
+                        for wx, wy, wz in corners_world:
+                            rel = (wx - cam[0], wy - cam[1], wz - cam[2])
+                            v_cam = rotate_world_to_camera(rel, self.yaw, self.pitch)
+                            pt = self._project(v_cam, width, height)
+                            if pt is None:
+                                valid = False
+                                break
+                            screen_pts.append((int(pt[0]), int(pt[1])))
+                        if valid:
+                            pygame.draw.polygon(overlay, (0, 0, 0, 90), screen_pts)
+                self.screen.blit(overlay, (0, 0))
+                return
+
+        # Fallback: single rectangle at approximate terrain height.
         corners_world = [
             (min_x, min_y, terrain_z),
             (max_x, min_y, terrain_z),

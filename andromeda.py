@@ -174,6 +174,7 @@ class BTGDisplayApp(MenuMixin, RenderMixin, ControlsMixin, SceneMixin):
             "delete_object",
             "cycle_object_prev",
             "cycle_object_next",
+            "ground_object",
         ]
         self.binding_labels: Dict[str, str] = {
             "forward": "camera +Z",
@@ -199,6 +200,7 @@ class BTGDisplayApp(MenuMixin, RenderMixin, ControlsMixin, SceneMixin):
             "delete_object": "delete selected object",
             "cycle_object_prev": "prev catalog object",
             "cycle_object_next": "next catalog object",
+            "ground_object": "ground selected object",
         }
         self.binding_menu_index = 0
         self.binding_capture_action: Optional[str] = None
@@ -227,6 +229,7 @@ class BTGDisplayApp(MenuMixin, RenderMixin, ControlsMixin, SceneMixin):
             "delete_object": KeyBinding(pygame.K_DELETE),
             "cycle_object_prev": KeyBinding(pygame.K_PAGEUP),
             "cycle_object_next": KeyBinding(pygame.K_PAGEDOWN),
+            "ground_object": KeyBinding(pygame.K_g),
         }
 
         self.camera_pos = [0.0, -120.0, 60.0]
@@ -242,7 +245,7 @@ class BTGDisplayApp(MenuMixin, RenderMixin, ControlsMixin, SceneMixin):
         self.wireframe_mode = False
         self.textured_mode = True
         self.show_debug = False
-        self.show_model_labels = True
+        self.show_model_labels = 2
         self.camera_frame_distance_factor = 0.72
         self.camera_frame_height_factor = 0.18
         default_preview_w = max(260.0, min(430.0, self.size[0] * 0.30))
@@ -619,6 +622,7 @@ class BTGDisplayApp(MenuMixin, RenderMixin, ControlsMixin, SceneMixin):
         self.gl_textured_static_batches: List[Tuple[int, ctypes.Array, ctypes.Array, ctypes.Array, int, bool]] = []
         self.gl_textured_model_batches: List[Tuple[int, ctypes.Array, ctypes.Array, ctypes.Array, int, bool]] = []
         self.gl_textured_model_batches_by_instance: Dict[int, List[Tuple[int, ctypes.Array, ctypes.Array, ctypes.Array, int, bool]]] = {}
+        self._instance_vertex_centers: Optional[List[Optional[Tuple[float, float, float]]]] = None
         self.last_debug: Dict[str, object] = {
             "faces_with_material": 0,
             "faces_with_uv": 0,
